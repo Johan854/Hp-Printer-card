@@ -39,7 +39,7 @@ const GV_FIELDS = [
 const GV_LABELS = { nuance: "Nuance de couleur", nuance_perso: "Couleur personnalisée (nuance « Personnalisée »)", intensite: "Intensité de la nuance" };
 /* === FIN NUANCE COMMUNE === */
 
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.2.0";
 
 console.info(
   "%c HP-PRINTER-CARD %c v" + CARD_VERSION + " ",
@@ -97,6 +97,9 @@ const T = {
     printing_watts: "Watts above which the printer counts as printing (0 = off)",
     plug_on: "On", plug_off: "Off", web_btn: "Web", print_btn: "Test print",
     section_look: "Appearance", section_advanced: "Advanced",
+    details: "All the information", d_general: "Printer", show_details: "Show every other entity of the printer (collapsible section)",
+    buttons_hint: "Action buttons, one entity per line (button, input_button, script; buttons of the printer are added automatically)",
+    confirm_press: "Run this action?",
   },
   fr: {
     theme: "Th\u00e8me", theme_auto: "Automatique (th\u00e8me de Home Assistant)", theme_light: "Clair", theme_dark: "Sombre",
@@ -140,6 +143,9 @@ const T = {
     printing_watts: "Watts au-del\u00e0 desquels l'imprimante imprime (0 = d\u00e9sactiv\u00e9)",
     plug_on: "Allumer", plug_off: "\u00c9teindre", web_btn: "Web", print_btn: "Test",
     section_look: "Apparence", section_advanced: "Avanc\u00e9",
+    details: "Toutes les informations", d_general: "Imprimante", show_details: "Afficher toutes les autres entit\u00e9s de l'imprimante (section repliable)",
+    buttons_hint: "Boutons d'action, une entit\u00e9 par ligne (button, input_button, script ; les boutons de l'imprimante sont ajout\u00e9s d'office)",
+    confirm_press: "Lancer cette action ?",
   },
   de: {
     printing: "Druckt\u2026", idle: "Bereit", sleep: "Ruhezustand", stopped: "Gestoppt", warning: "Achtung",
@@ -1010,6 +1016,10 @@ function deviceScope(hass, printerEntity) {
       if (id === seed || !device) continue;
       if (device.via_device_id === seed) { rank[id] = 1; continue; }
       const name = String(device.name_by_user || device.name || "");
+      // A second integration on the same machine (IPP next to the HP one)
+      // gives its device the very same name. It is the same printer, and its
+      // counters and dates belong on this card, behind the seed's own.
+      if (seedName && name.toLowerCase() === seedName.toLowerCase()) { rank[id] = 3; continue; }
       if (!seedName || name.length <= seedName.length) continue;
       if (name.toLowerCase().startsWith(seedName.toLowerCase())) {
         // "Printer" must not swallow "Printer 2", a second machine.
@@ -1217,7 +1227,7 @@ function supplyLabel(hass, c, printerName) {
 // them, each with its own wording. Scans, copies, faxes and jams are counters
 // too, and none of them belongs on a line about what the printer has printed.
 const COUNTER_NAME = /page|pages|counter|compteur|volume|impressions|zaehler|seiten/i;
-const COUNTER_DENY = /jam|bourrage|mispick|miss.?pick|remaining|restant|duplex|simplex/i;
+const COUNTER_DENY = /jam|bourrage|mispick|miss.?pick|remaining|restant|duplex|simplex|\bfrom\b|glass|feeder|\badf\b|vitre|chargeur|computer|ordinateur|counterfeit|contrefa|refill|rempli|genuine|authenti/i;
 const COUNTER_BW = /\bb\s*(&|and|\/)?\s*w\b|black.?and.?white|monochrome|\bmono\b|noir et blanc|\bn&b\b|schwarz.?weiss|blanco y negro/i;
 const COUNTER_COLOR = /colou?r|couleur|farb|kleur|colore|kolor/i;
 
@@ -1237,7 +1247,7 @@ function counterFunction(deviceName, hay) {
   return "print";
 }
 
-function readCounters(hass, cfg) {
+function readCounters(hass, cfg, seen) {
   const printerName = printerLabel(hass, cfg);
   const reg = hass.entities || null;
   const scope = deviceScope(hass, cfg.entity);
@@ -1251,7 +1261,8 @@ function readCounters(hass, cfg) {
   const groups = {};
   const ranks = {};
   const candidates = listed
-    ? listed.map((id) => [id, hass.states[id]]).filter(([, st]) => st)
+    ? listed.map((x) => (typeof x === "string" ? x : x && x.entity)).filter(Boolean)
+      .map((id) => [id, hass.states[id]]).filter(([, st]) => st)
     : Object.entries(hass.states);
   for (const [id, st] of candidates) {
     if (id === cfg.entity || !id.startsWith("sensor.")) continue;
@@ -1269,6 +1280,7 @@ function readCounters(hass, cfg) {
       if (deviceId === null || scope[deviceId] === undefined) continue;
       rank = scope[deviceId];
     } else if (!id.startsWith(prefix)) continue;
+    if (seen) seen.add(id);
     const value = toNumber(st.state);
     if (value === null) continue;
     const fn = counterFunction(deviceId ? deviceLabel(hass, deviceId) : "", hay);
@@ -1350,6 +1362,98 @@ function prettyMessage(text) {
   if (!raw || /\s/.test(raw)) return raw;
   const words = raw.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+
+// Every entity of the machine that has no place elsewhere on the card: dates,
+// refills, connectivity, jams. Grouped by cartridge colour when the name says
+// one, everything else under the printer, and shown folded away since that is
+// a long list nobody needs at a glance.
+function scopeEntities(hass, cfg) {
+  const reg = hass.entities || null;
+  const scope = deviceScope(hass, cfg.entity);
+  const prefix = `${cfg.entity}_`;
+  const out = [];
+  for (const id of Object.keys(hass.states)) {
+    if (id === cfg.entity) continue;
+    if (scope) {
+      const device = reg[id] ? reg[id].device_id : null;
+      if (device === null || scope[device] === undefined) continue;
+      if (reg[id].hidden || reg[id].hidden_by) continue;
+    } else if (!id.startsWith(prefix)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
+const PRESSABLE = ["button", "input_button", "script", "scene"];
+
+function readButtons(hass, cfg, printerName, used) {
+  const listed = Array.isArray(cfg.buttons) ? cfg.buttons : [];
+  const entries = listed.map((x) => (typeof x === "string" ? { entity: x } : (x || {}))).filter((e) => e.entity);
+  const known = new Set(entries.map((e) => e.entity));
+  if (cfg.buttons !== false) {
+    for (const id of scopeEntities(hass, cfg)) {
+      if (domainOf(id) === "button" && !known.has(id) && id !== cfg.print_entity) entries.push({ entity: id });
+    }
+  }
+  const out = [];
+  for (const e of entries) {
+    const st = hass.states[e.entity];
+    if (!st || !PRESSABLE.includes(domainOf(e.entity))) continue;
+    used.add(e.entity);
+    const attrs = st.attributes || {};
+    out.push({
+      entity: e.entity,
+      label: e.name || stripPrinterName(attrs.friendly_name || e.entity, printerName),
+      icon: e.icon || attrs.icon || (domainOf(e.entity) === "script" ? "mdi:script-text-play-outline" : "mdi:gesture-tap-button"),
+      confirm: !!e.confirm,
+      disabled: st.state === "unavailable",
+    });
+  }
+  return out;
+}
+
+function detailValue(rawHass, hass, st) {
+  const raw = String(st.state === undefined || st.state === null ? "" : st.state).trim();
+  if (rawHass && typeof rawHass.formatEntityState === "function") {
+    try { return rawHass.formatEntityState(st); } catch (e) { /* older frontend */ }
+  }
+  if ((st.attributes || {}).device_class === "date" && /^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const d = new Date(`${raw}T00:00:00`);
+    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString(lang(hass));
+  }
+  return extraValue(hass, st);
+}
+
+function readDetails(rawHass, hass, cfg, printerName, used) {
+  const excluded = new Set(Array.isArray(cfg.details_exclude) ? cfg.details_exclude : []);
+  const groups = new Map();
+  for (const id of scopeEntities(hass, cfg)) {
+    if (used.has(id) || excluded.has(id)) continue;
+    const domain = domainOf(id);
+    if (PRESSABLE.includes(domain) || domain === "update") continue;
+    const st = hass.states[id];
+    const attrs = st.attributes || {};
+    let label = stripPrinterName(attrs.friendly_name || id, printerName);
+    const color = detectColor(`${label} ${id}`);
+    const key = color !== "other" && color !== "color" ? color : "general";
+    if (key !== "general") {
+      // "Black installation date" under a heading that already says Black.
+      const words = label.split(/\s+/);
+      if (words.length > 1 && detectColor(words[0]) === color) label = words.slice(1).join(" ");
+      label = label.charAt(0).toUpperCase() + label.slice(1);
+    }
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ entity: id, label, value: detailValue(rawHass, hass, st) });
+  }
+  const keys = [...groups.keys()].sort((a, b) => (a === "general" ? -1 : b === "general" ? 1
+    : COLOR_ORDER.indexOf(a) - COLOR_ORDER.indexOf(b)));
+  return keys.map((k) => ({
+    key: k,
+    title: k === "general" ? t(hass, "d_general") : t(hass, "c_" + k),
+    rows: groups.get(k).sort((a, b) => a.label.localeCompare(b.label, lang(hass))),
+  }));
 }
 
 function deviceMessage(hass, cfg) {
@@ -1844,7 +1948,10 @@ class PrinterCard extends HTMLElement {
   }
 
   _print() {
-    const id = this._config.print_entity;
+    this._press(this._config.print_entity);
+  }
+
+  _press(id) {
     if (!id) return;
     const domain = domainOf(id);
     if (domain === "button" || domain === "input_button") {
@@ -1908,8 +2015,22 @@ class PrinterCard extends HTMLElement {
     const parts = cfg.show_parts === false ? [] : supplies.filter((c) => c.kind !== "ink");
     const lows = carts.filter((c) => c.low);
     const lowParts = parts.filter((c) => c.low);
-    const counters = cfg.show_counters === false ? null : readCounters(hass, cfg);
+    const used = new Set();
+    const counters = cfg.show_counters === false ? null : readCounters(hass, cfg, used);
+    if (cfg.show_counters === false) readCounters(hass, cfg, used);
     const extras = readExtras(hass, cfg, name);
+    extras.forEach((e) => used.add(e.entity));
+    supplies.forEach((c) => used.add(c.entity));
+    // Every supply sensor seen, kept or not: a second integration's copy of
+    // the black level is not "other information".
+    if (!Array.isArray(cfg.cartridges) || !cfg.cartridges.length) {
+      autoCartridgeIds(hass, cfg.entity, name).forEach((c) => used.add(c.entity));
+    } else {
+      cfg.cartridges.forEach((c) => used.add(typeof c === "string" ? c : c && c.entity));
+    }
+    [cfg.plug_entity, cfg.power_entity, cfg.paper_entity, cfg.print_entity].forEach((id) => id && used.add(id));
+    const actionBtns = readButtons(hass, cfg, name, used);
+    const details = cfg.show_details ? readDetails(rawHass, hass, cfg, name, used) : [];
     const url = webUrl(cfg, st, hass);
     const noPaper = isPaperOut(st) || paperEntityEmpty(hass, cfg)
       || ([rawMsg, msg].some((v) => !!v && PAPER_OUT_PATTERNS.some((re) => re.test(stripAccents(v)))));
@@ -1946,6 +2067,8 @@ class PrinterCard extends HTMLElement {
       cfg.cartridge_style, showPower, plugOn, watts, !!cfg.print_entity,
       inside, noPaper, counters, cfg.cartridge_rows, photo, cfg.counters_align,
       topName, shop && shop.url, extras.map((e) => [e.entity, e.label, e.value]),
+      actionBtns.map((b) => [b.entity, b.label, b.icon, b.disabled]),
+      details.map((g) => [g.key, g.rows.map((r) => [r.entity, r.label, r.value])]),
       supplies.map((c) => [c.entity, c.level, c.low, c.color, c.kind]),
     ]);
     if (signature === this._signature) return;
@@ -2022,6 +2145,7 @@ class PrinterCard extends HTMLElement {
     }).join("")}</div>`;
 
     const buttons = [
+      ...actionBtns.map((b, i) => `<button data-action="press" data-idx="${i}"${b.disabled ? " disabled" : ""} title="${escapeHtml(b.label)}"><ha-icon icon="${escapeHtml(b.icon)}"></ha-icon><span>${escapeHtml(b.label)}</span></button>`),
       cfg.plug_entity && plugOn !== null
         ? `<button data-action="plug" title="${t(hass, plugOn ? "plug_off" : "plug_on")}"><ha-icon icon="${plugOn ? "mdi:power-plug-off" : "mdi:power-plug"}"></ha-icon><span>${t(hass, plugOn ? "plug_off" : "plug_on")}</span></button>`
         : "",
@@ -2171,7 +2295,22 @@ svg .clickable { cursor:pointer; }
   .printing .sheet { opacity:1; transform:none; }
 }
 /* --- Style verre --- */
-.top, .supplies, .counters { background:var(--pc-glass); border:1px solid var(--pc-glass-b); border-radius:18px;
+.more { font-size:12.5px; color:var(--pc-muted); }
+.more summary { display:flex; align-items:center; gap:8px; cursor:pointer; list-style:none; padding:10px 14px; color:var(--pc-text); font-weight:500; }
+.more summary::-webkit-details-marker { display:none; }
+.more summary ha-icon { --mdc-icon-size:18px; color:var(--pc-muted); }
+.more summary::after { content:""; margin-left:auto; width:7px; height:7px; border-right:2px solid var(--pc-muted); border-bottom:2px solid var(--pc-muted); transform:rotate(45deg); transition:transform .2s; }
+.more[open] summary::after { transform:rotate(-135deg); }
+.dcount { font-size:11px; padding:1px 7px; border-radius:999px; background:var(--pc-fill); color:var(--pc-muted); }
+.dgroup { padding:4px 14px 10px; }
+.dtitle { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:var(--pc-text); margin:4px 0; text-transform:uppercase; letter-spacing:.04em; }
+.dtitle i { width:9px; height:9px; border-radius:50%; border:1px solid var(--pc-glass-b); }
+.drows { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:2px 16px; }
+.drow { display:flex; justify-content:space-between; gap:10px; padding:3px 0; border-bottom:1px dashed var(--pc-glass-b); min-width:0; }
+.dname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dval { flex:none; font-weight:500; color:var(--pc-text); }
+button[disabled] { opacity:.45; cursor:default; }
+.top, .supplies, .counters, .more { background:var(--pc-glass); border:1px solid var(--pc-glass-b); border-radius:18px;
   -webkit-backdrop-filter:blur(18px) saturate(140%); backdrop-filter:blur(18px) saturate(140%); }
 .top { padding:14px; }
 ha-card.compact .top { padding:10px 12px; }
@@ -2230,6 +2369,13 @@ ha-card.compact .state::before { display:none; }
         ${cartMarkup}
         ${partsMarkup}
         ${countersMarkup}
+        ${details.length ? `<details class="more"${this._detailsOpen ? " open" : ""}>
+          <summary><ha-icon icon="mdi:information-outline"></ha-icon><span>${t(hass, "details")}</span><span class="dcount">${details.reduce((n, g) => n + g.rows.length, 0)}</span></summary>
+          ${details.map((g) => `<div class="dgroup">
+            <div class="dtitle">${g.key !== "general" ? `<i style="background:${COLOR_SWATCH[g.key] || COLOR_SWATCH.other}"></i>` : ""}${escapeHtml(g.title)}</div>
+            <div class="drows">${g.rows.map((r) => `<div class="drow${clk}"${ent(r.entity)}><span class="dname">${escapeHtml(r.label)}</span><span class="dval">${escapeHtml(r.value)}</span></div>`).join("")}</div>
+          </div>`).join("")}
+        </details>` : ""}
       </ha-card>`;
 
     this._root.querySelectorAll("img.printer-photo").forEach((img) => {
@@ -2251,9 +2397,16 @@ ha-card.compact .state::before { display:none; }
       b.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (b.dataset.action === "plug") this._togglePlug();
-        else this._print();
+        else if (b.dataset.action === "press") {
+          const btn = actionBtns[Number(b.dataset.idx)];
+          if (!btn) return;
+          if (btn.confirm && !window.confirm(`${btn.label} : ${t(hass, "confirm_press")}`)) return;
+          this._press(btn.entity);
+        } else this._print();
       });
     });
+    const more = this._root.querySelector("details.more");
+    if (more) more.addEventListener("toggle", () => { this._detailsOpen = more.open; });
   }
 }
 
@@ -2389,6 +2542,7 @@ class PrinterCardEditor extends HTMLElement {
     const cartLines = lineList(cfg.cartridges);
     const countLines = lineList(cfg.counters);
     const extraLines = lineList(cfg.extra_entities);
+    const buttonLines = lineList(Array.isArray(cfg.buttons) ? cfg.buttons : []);
 
     this._root.innerHTML = `
       <style>
@@ -2423,6 +2577,9 @@ details .form { padding-top:10px; }
         </div>
         <div class="row row-inline">
           <label><input type="checkbox" data-field="show_power" ${cfg.show_power !== false ? "checked" : ""}/> ${t(hass, "show_power")}</label>
+        </div>
+        <div class="row row-inline">
+          <label><input type="checkbox" data-field="show_details" ${cfg.show_details ? "checked" : ""}/> ${t(hass, "show_details")}</label>
         </div>
         <div class="row row-inline">
           <label><input type="checkbox" data-field="more_info" ${cfg.more_info !== false ? "checked" : ""}/> ${t(hass, "more_info")}</label>
@@ -2551,6 +2708,10 @@ details .form { padding-top:10px; }
             <div class="row">
               <label>${t(hass, "extras_hint")}</label>
               <textarea data-field="extra_entities" spellcheck="false">${escapeHtml(extraLines)}</textarea>
+            </div>
+            <div class="row">
+              <label>${t(hass, "buttons_hint")}</label>
+              <textarea data-field="buttons" spellcheck="false">${escapeHtml(buttonLines)}</textarea>
             </div>
           </div>
         </details>

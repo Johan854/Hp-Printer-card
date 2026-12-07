@@ -11,6 +11,9 @@ Carte Home Assistant pour imprimante : **feuille animée** pendant l'impression,
 - **Alerte de cartouche faible** (20 % par défaut, ou le seuil de l'imprimante s'il est plus élevé), séparée pour les encres et les pièces d'usure.
 - **Message d'état** normalisé (prêt, impression, veille, avertissement, arrêt, hors ligne), avec les motifs de l'imprimante traduits (manque de papier, encre faible…).
 - **Compteurs** : pages imprimées, numérisées, copiées et fax, avec le détail noir et blanc / couleur.
+- **Boutons d'action** : page de test, rapport, redémarrage… n'importe quel `button`, `input_button` ou `script`. Les boutons de l'imprimante sont ajoutés automatiquement.
+- **Toutes les informations** : une section repliable reprend toutes les autres entités de l'imprimante (connexions, bourrages, dates d'installation et de garantie des cartouches…), classées par couleur de cartouche.
+- **Deux intégrations sur la même imprimante** (IPP et HP par exemple) : la carte réunit les deux appareils du même nom, sans doublons.
 - **Thème** : suit le thème clair/sombre de Home Assistant, ou forcé avec `theme`.
 
 ## Installation via HACS (dépôt personnalisé)
@@ -46,6 +49,19 @@ theme: auto
 
 `entity` est le capteur d'état de l'imprimante (`sensor.<imprimante>` pour l'intégration IPP, `sensor.<imprimante>_status` pour Brother). Les cartouches et les compteurs sont détectés automatiquement sur le même appareil.
 
+Exemple avec boutons et toutes les informations :
+
+```yaml
+type: custom:hp-printer-card
+entity: sensor.hp_officejet_pro_9010_series
+show_details: true
+buttons:
+  - entity: button.imprimante_page_de_test
+    name: Page de test
+  - entity: button.imprimante_rapport_etat
+    name: Rapport
+```
+
 ## Options
 
 | Option | Rôle |
@@ -55,6 +71,9 @@ theme: auto
 | `theme` | `auto` (suit Home Assistant, par défaut), `light` ou `dark` |
 | `cartridges`, `counters` | Consommables et compteurs : identifiants ou objets (`entity`, `name`, `color`, `kind`). Vide = détection automatique |
 | `extra_entities` | Entités supplémentaires affichées sous l'état |
+| `buttons` | Boutons d'action : identifiants ou objets (`entity`, `name`, `icon`, `confirm: true` pour demander confirmation). `false` = pas de détection automatique des boutons de l'imprimante |
+| `show_details` | Afficher la section repliable « Toutes les informations » (désactivé par défaut) |
+| `details_exclude` | Entités à ne pas montrer dans « Toutes les informations » |
 | `plug_entity` | Prise (`switch` ou `input_boolean`). Éteinte = imprimante hors ligne |
 | `power_entity`, `printing_watts` | Capteur de puissance (W) et seuil au-delà duquel l'imprimante est considérée en impression |
 | `paper_entity` | Capteur de bac à papier |
@@ -98,6 +117,7 @@ Sans cette ligne, `nuance: theme` garde les couleurs d'origine de la carte.
 
 ## Historique des versions
 
+- **1.2.0** : boutons d'action (`buttons`), section repliable « Toutes les informations » (`show_details`), regroupement des appareils du même nom venant de deux intégrations, `counters` accepte aussi des objets, les compteurs partiels (vitre, chargeur, ordinateur) et les recharges ne sont plus pris pour des totaux.
 - **1.1.0** : nuance de couleur au choix (8 nuances, couleur personnalisée, intensité, ou nuance commune via `carte-nuance` dans le thème).
 - **1.0.0** : première version de cette carte, dérivée de `ha-printer-card` 1.1.2 : nouveau nom (`hp-printer-card`), style verre, thème clair/sombre automatique avec option `theme`, éditeur visuel complété.
 
