@@ -1441,7 +1441,7 @@ function readDetails(rawHass, hass, cfg, printerName, used) {
     if (key !== "general") {
       // "Black installation date" under a heading that already says Black.
       const words = label.split(/\s+/);
-      if (words.length > 1 && detectColor(words[0]) === color) label = words.slice(1).join(" ");
+      if (words.length > 1 && detectColor(words[0]) === color) label = words.slice(1).join(" ").replace(/^[\s:\-\u2013\u2014]+/, "");
       label = label.charAt(0).toUpperCase() + label.slice(1);
     }
     if (!groups.has(key)) groups.set(key, []);
